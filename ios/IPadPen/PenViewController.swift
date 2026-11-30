@@ -12,6 +12,8 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
     private let server = LoopbackServer(port: Wire.port)
     private let videoServer = LoopbackServer(port: Wire.videoPort)
     private let videoView = VideoView()
+    // Clips the (shifted) video to the picture rectangle; black where the shift uncovers nothing.
+    private let videoContainer = UIView()
     private lazy var decoder = VideoDecoder(layer: videoView.displayLayer)
     private let statusLabel = UILabel()
     private let trail = CAShapeLayer()
@@ -23,6 +25,13 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
     private var videoSize: CGSize?
     private var localInkEnabled = true
     private var inkStyle = InkStyle.standard
+
+    // Predicted scroll: the video is shifted by the finger movement of the last
+    // scrollLatencyMs (those steps are not in the video yet). nil = no model, no shift.
+    private var scrollRatio: Double?
+    private var scrollLatencyMs = 100.0
+    private var scrollSteps: [(time: TimeInterval, dx: CGFloat, dy: CGFloat)] = []
+    private var scrollLink: CADisplayLink?
 
     // Local ink: one layer per stroke, inside a container clipped to the video.
     private let inkContainer = CALayer()
@@ -55,10 +64,15 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
 
         // Laptop screen, under the ink, the trail and the status line. Touches
         // go through to this controller's view.
-        videoView.frame = view.bounds
+        videoContainer.frame = view.bounds
+        videoContainer.clipsToBounds = true
+        videoContainer.backgroundColor = .black
+        videoContainer.isUserInteractionEnabled = false
+        videoContainer.isHidden = true
+        view.addSubview(videoContainer)
+        videoView.frame = videoContainer.bounds
         videoView.isUserInteractionEnabled = false
-        videoView.isHidden = true
-        view.addSubview(videoView)
+        videoContainer.addSubview(videoView)
 
         inkContainer.masksToBounds = true
         inkContainer.isHidden = true
@@ -131,6 +145,10 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
         decoder.onConfig = { [weak self] flags in
             self?.localInkEnabled = (flags & 0x01) != 0
         }
+        decoder.onScrollModel = { [weak self] ratio, latencyMs in
+            self?.scrollRatio = ratio
+            self?.scrollLatencyMs = latencyMs
+        }
         decoder.onInkStyle = { [weak self] style in
             self?.inkStyle = style
         }
@@ -140,6 +158,8 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
             self.videoSize = nil
             self.localInkEnabled = true
             self.inkStyle = InkStyle.standard
+            self.scrollRatio = nil
+            self.resetScrollShift()
         }
         videoServer.onDisconnected = { [weak self] in
             guard let self = self else { return }
@@ -207,7 +227,10 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
         let rect = videoRect()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        videoView.frame = rect  // the layer stretches to it (.resize), so the rect is exact
+        videoContainer.frame = rect
+        // bounds + center, not frame: the video view may be shifted (transform).
+        videoView.bounds = CGRect(origin: .zero, size: rect.size)
+        videoView.center = CGPoint(x: rect.width / 2, y: rect.height / 2)
         inkContainer.frame = rect
         CATransaction.commit()
     }
@@ -216,7 +239,8 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
     // status line.
     private func showVideo(_ on: Bool) {
         videoShown = on
-        videoView.isHidden = !on
+        videoContainer.isHidden = !on
+        if !on { resetScrollShift() }
         inkContainer.isHidden = !on
         trail.isHidden = on
         statusLabel.isHidden = on
@@ -451,6 +475,7 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
             switch fingerMode {
             case .scroll:
                 server.send(Wire.scroll(dx: Double(t.x), dy: Double(t.y)))
+                addScrollStep(t)
             case .zoom:
                 break
             case .undecided:
@@ -460,6 +485,7 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
                     fingerMode = .scroll
                     server.send(Wire.gesture(Wire.gestureScroll, phase: Wire.gestureBegin))
                     server.send(Wire.scroll(dx: Double(pendingPan.x), dy: Double(pendingPan.y)))
+                    addScrollStep(pendingPan)
                 }
             }
         case .ended, .cancelled, .failed:
@@ -512,6 +538,48 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
         fingerMode = .undecided
         pendingPan = .zero
         pendingLogScale = 0
+    }
+
+    // MARK: Predicted scroll shift
+
+    // Remember a sent finger step; the shift shows it until the video has caught up.
+    private func addScrollStep(_ t: CGPoint) {
+        guard let ratio = scrollRatio, videoShown else { return }
+        scrollSteps.append((ProcessInfo.processInfo.systemUptime, t.x * CGFloat(ratio), t.y * CGFloat(ratio)))
+        if scrollLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(updateScrollShift))
+            link.add(to: .main, forMode: .common)
+            scrollLink = link
+        }
+        applyScrollShift()
+    }
+
+    @objc private func updateScrollShift() {
+        applyScrollShift()
+        if scrollSteps.isEmpty {
+            scrollLink?.invalidate()
+            scrollLink = nil
+        }
+    }
+
+    // Sum of the steps younger than the latency; older ones are in the video already.
+    private func applyScrollShift() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let limit = scrollLatencyMs / 1000
+        scrollSteps.removeAll { now - $0.time >= limit }
+        let dx = scrollSteps.reduce(0) { $0 + $1.dx }
+        let dy = scrollSteps.reduce(0) { $0 + $1.dy }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoView.transform = scrollSteps.isEmpty ? .identity : CGAffineTransform(translationX: dx, y: dy)
+        CATransaction.commit()
+    }
+
+    private func resetScrollShift() {
+        scrollSteps.removeAll()
+        scrollLink?.invalidate()
+        scrollLink = nil
+        videoView.transform = .identity
     }
 
     // MARK: Pencil double tap -> stylus button

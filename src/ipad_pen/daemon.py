@@ -19,11 +19,13 @@ from ipad_pen.protocol import (
     encode_video,
     encode_video_config,
     encode_video_ink,
+    encode_video_scroll_model,
     encode_video_size,
     read_frame,
 )
 from ipad_pen.tablet import Mapper
 from ipad_pen.video import fit_size, stream_encoder
+from ipad_pen.wheel import FLUTTER_PX_PER_DETENT, scroll_gain_1to1
 
 log = logging.getLogger("ipad_pen")
 
@@ -138,6 +140,16 @@ class Display:
         Tell the iPad to draw the current stroke itself until the video shows it.
     ink_file : Path, optional
         Saber's ink style file; default ``$XDG_RUNTIME_DIR/saber-ink.json``.
+    wheel : WheelMapper, optional
+        When given, its scroll gain is set for the current output and the iPad
+        gets the scroll model (kind 5) after every size message.
+    scroll_gain : float, optional
+        Fixed gain (hi-res units per point) instead of the 1:1 gain; the model
+        ratio sent to the iPad is then scaled accordingly.
+    px_per_detent : float, optional
+        Logical pixels one wheel detent scrolls in the app.
+    latency_ms : float, optional
+        Video round trip sent to the iPad in the scroll model.
     state_file : Path, optional
         Where ``--output auto`` remembers its choice; default
         ``$XDG_STATE_HOME/ipad-pen/output``.
@@ -146,7 +158,8 @@ class Display:
     def __init__(self, hypr, connect_video, encoder_argv, mode: str = "lecture", output: str = "auto",
                  max_width: int = 1920, desk_name: str = "IPAD", desk_size: tuple[int, int] = (1366, 1024),
                  desk_scale: float = 1.0, local_ink: bool = True, fallback_argv=None, ink_file=None,
-                 state_file=None):
+                 state_file=None, wheel=None, scroll_gain: float | None = None,
+                 px_per_detent: float = FLUTTER_PX_PER_DETENT, latency_ms: float = 100.0):
         if mode not in ("lecture", "desk"):
             raise ValueError(f"unknown mode {mode!r}")
         self.hypr = hypr
@@ -161,6 +174,11 @@ class Display:
         self.desk_scale = desk_scale
         self.local_ink = local_ink
         self.ink_file = ink_file
+        self.wheel = wheel
+        self.scroll_gain = scroll_gain
+        self.px_per_detent = px_per_detent
+        self.latency_ms = latency_ms
+        self._view = (0.0, 0.0)
         self.state_file = state_file if state_file is not None else state_path()
         self._current: str | None = None  # output shown right now (a display session is active)
         self._switch_target: str | None = None
@@ -241,6 +259,7 @@ class Display:
             log.info("no video connection (%s); pen only", exc)
             return
         aspect = mapper.aspect
+        self._view = (hello.width, hello.height)
         watcher = None
         ink_task = None
         stream = None
@@ -255,6 +274,7 @@ class Display:
             mapper.aspect = None
             writer.write(encode_video_config(self.local_ink))
             writer.write(encode_video_size(*size))
+            writer.write(self._scroll_model(name, size))
             if self.local_ink:
                 writer.write(encode_video_ink(0, (0, 0, 0, 0), 0.0))
             ink_task = self._start_ink(writer, name, size)
@@ -304,6 +324,7 @@ class Display:
                          *native, *size)
                 watcher = asyncio.create_task(self._keep_mapping(name))
                 writer.write(encode_video_size(*size))
+                writer.write(self._scroll_model(name, size))
                 if self.local_ink:
                     writer.write(encode_video_ink(0, (0, 0, 0, 0), 0.0))
                 ink_task = self._start_ink(writer, name, size)
@@ -319,6 +340,22 @@ class Display:
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await task
             self._teardown()
+
+    def _scroll_model(self, name: str, size: tuple[int, int]) -> bytes:
+        """Set the wheel gain for this output; return the scroll model message (empty if no wheel)."""
+        if self.wheel is None:
+            return b""
+        try:
+            gain_1to1 = scroll_gain_1to1(self._view, size, self.hypr.output_size(name)[0],
+                                         self.hypr.output_scale(name), self.px_per_detent)
+        except Exception as exc:  # noqa: BLE001 - keep the default gain, no prediction
+            log.warning("cannot compute the 1:1 scroll gain: %s", exc)
+            return b""
+        gain = gain_1to1 if self.scroll_gain is None else self.scroll_gain
+        self.wheel.scroll_gain = gain
+        ratio = gain / gain_1to1
+        log.info("scroll gain %.3f wheel units per point (content moves %.2f x the finger)", gain, ratio)
+        return encode_video_scroll_model(ratio, self.latency_ms)
 
     def _start_ink(self, writer, name: str, size: tuple[int, int]):
         """Follow Saber's pen style and send it to the iPad; None if the local ink is off."""

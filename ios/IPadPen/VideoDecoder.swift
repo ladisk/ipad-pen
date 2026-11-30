@@ -34,6 +34,7 @@ final class VideoDecoder {
     static let kindAccessUnit: UInt8 = 2
     static let kindConfig: UInt8 = 3
     static let kindInk: UInt8 = 4
+    static let kindScrollModel: UInt8 = 5
 
     var onFirstFrame: (() -> Void)?
     // Picture size in pixels (kind 1).
@@ -42,6 +43,8 @@ final class VideoDecoder {
     var onConfig: ((UInt8) -> Void)?
     // Ink style (kind 4).
     var onInkStyle: ((InkStyle) -> Void)?
+    // Scroll model (kind 5): content points per finger point, video latency in ms.
+    var onScrollModel: ((Double, Double) -> Void)?
 
     private let layer: AVSampleBufferDisplayLayer
     private var buffer = [UInt8]()
@@ -109,6 +112,10 @@ final class VideoDecoder {
                                          blue: payload[3], alpha: payload[4],
                                          width: Float(bitPattern: bits)))
                 }
+            } else if kind == VideoDecoder.kindScrollModel {
+                if payload.count >= 8 {
+                    onScrollModel?(Double(VideoDecoder.float(payload, 0)), Double(VideoDecoder.float(payload, 4)))
+                }
             }
             // Unknown kinds are skipped (the length is already consumed).
         }
@@ -116,6 +123,11 @@ final class VideoDecoder {
             buffer.removeFirst(min(offset, buffer.count))
         }
         return true
+    }
+
+    private static func float(_ b: [UInt8], _ at: Int) -> Float {
+        let bits = UInt32(b[at]) | UInt32(b[at + 1]) << 8 | UInt32(b[at + 2]) << 16 | UInt32(b[at + 3]) << 24
+        return Float(bitPattern: bits)
     }
 
     // Payloads of the NAL units in an Annex-B access unit (start codes removed).

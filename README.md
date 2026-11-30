@@ -179,10 +179,17 @@ options in `ExecStart` in `~/.config/systemd/user/ipad-pen.service`. Logs:
 Fingers: one finger and palms are ignored. Two fingers scroll (the content
 follows the fingers, both directions) and pinch zooms (Ctrl + wheel). The
 daemon makes a second virtual device, "iPad Pen Scroll" (wheel only), for
-this; the scroll goes to the window under the pointer. Tune with
-`--scroll-gain` (wheel units per iPad point, 120 = one detent; negative
-inverts), `--pinch-gain` (wheel units per unit of ln(scale)), or turn it off
-with `--no-gestures`. Ctrl is released at the end of the pinch and when the
+this; the scroll goes to the window under the pointer. By default the
+scroll is 1:1: the content moves as far as the fingers. The daemon computes the
+gain from the iPad view size, the picture size, the output width and scale, and
+the pixels one wheel detent scrolls (`--scroll-px-per-detent`, default 53 = Flutter/Saber;
+another app needs its own value). The iPad also shifts the picture at once by the finger
+movement of the last `--scroll-latency-ms` (default 100) until the real video
+catches up. `--scroll-gain` (wheel units per iPad point, 120 = one detent; negative
+inverts) overrides the computed gain, which breaks the 1:1 (the shift is scaled to it);
+remove an old `--scroll-gain 0.5` from the service drop-in. Other options:
+`--pinch-gain` (wheel units per unit of ln(scale)); `--no-gestures` turns it off
+Ctrl is released at the end of the pinch and when the
 connection ends.
 
 Taps: a one-finger tap is a left click at that point (hover with the pen,

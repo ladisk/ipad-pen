@@ -15,6 +15,16 @@ DEVICE_SLUG = "ipad-pen-scroll"  # the name Hyprland gives it
 HI_RES = 120  # hi-res wheel units per detent
 # Hi-res units per iPad point of finger movement (120 / 15 = one detent per 15 pt).
 SCROLL_GAIN = 8.0
+# Logical pixels one wheel detent scrolls in a Flutter (Saber) view on Linux.
+# Flutter's GTK embedder multiplies the GDK smooth scroll delta (1.0 per wheel
+# detent) by 53 (kScrollOffsetMultiplier, taken from Chromium) and by the GTK
+# window scale factor; the view divides by the same device pixel ratio again, so
+# the pan is 53 logical px per detent (flutter engine
+# shell/platform/linux/fl_scrolling_manager.cc:108-110). Saber pans by exactly
+# that scrollDelta (interactive_canvas.dart, _receivedPointerSignal). Hyprland's
+# input:scroll_factor is 1.0 here. Other apps differ (Xournal++ scrolls by a
+# fraction of the page step), see --scroll-px-per-detent.
+FLUTTER_PX_PER_DETENT = 53.0
 # Hi-res units per unit of ln(scale): doubling the distance of the fingers gives
 # about 6 detents of Ctrl + wheel.
 PINCH_GAIN = 1000.0
@@ -34,6 +44,44 @@ TAP_KEYS = {
     # Ctrl+Y, not Ctrl+Shift+Z: Saber also matches Ctrl+Shift+Z as undo.
     3: (e.KEY_LEFTCTRL, e.KEY_Y),  # redo
 }
+
+
+def video_rect_width_pt(view: tuple[float, float], video: tuple[int, int]) -> float:
+    """Width in points of the aspect-fit rectangle of the video in the iPad view."""
+    vw, vh = view
+    return min(vw, vh * video[0] / video[1])
+
+
+def scroll_gain_1to1(view: tuple[float, float], video: tuple[int, int], out_width: int,
+                     out_scale: float, px_per_detent: float = FLUTTER_PX_PER_DETENT) -> float:
+    """Hi-res wheel units per iPad point so that the content follows the finger exactly.
+
+    One point of finger movement is ``video_w / rect_w`` video pixels, that is
+    ``out_w / rect_w`` output pixels, ``out_w / rect_w / scale`` logical pixels
+    of the Hyprland output, and one detent (120 units) scrolls ``px_per_detent``
+    logical pixels.
+
+    Parameters
+    ----------
+    view : (float, float)
+        iPad view size in points (Hello).
+    video : (int, int)
+        Size of the picture sent to the iPad in pixels.
+    out_width : int
+        Width of the captured output in physical pixels.
+    out_scale : float
+        Hyprland scale of that output.
+    px_per_detent : float, optional
+        Logical pixels one wheel detent scrolls in the app.
+
+    Returns
+    -------
+    float
+        Hi-res wheel units per point.
+    """
+    rect_w = video_rect_width_pt(view, video)
+    logical_per_pt = out_width / rect_w / out_scale
+    return logical_per_pt * HI_RES / px_per_detent
 
 
 class WheelSink:

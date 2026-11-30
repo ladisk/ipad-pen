@@ -13,7 +13,7 @@ from ipad_pen.hyprland import Hyprland
 from ipad_pen.protocol import DEFAULT_PORT, VIDEO_PORT
 from ipad_pen.tablet import Mapper
 from ipad_pen.video import find_render_node, gsr_argv, wf_recorder_argv
-from ipad_pen.wheel import DEVICE_SLUG, PINCH_GAIN, SCROLL_GAIN, WheelMapper
+from ipad_pen.wheel import DEVICE_SLUG, FLUTTER_PX_PER_DETENT, PINCH_GAIN, SCROLL_GAIN, WheelMapper
 
 log = logging.getLogger("ipad_pen")
 
@@ -74,9 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--desk-scale", type=float,
                    help="desk mode: monitor scale (default: width / 1366, so the layout stays 1366x1024)")
     p.add_argument("--desk-name", default="IPAD", help="desk mode: name of the virtual monitor (default IPAD)")
-    p.add_argument("--scroll-gain", type=float, default=SCROLL_GAIN,
-                   help=f"two-finger scroll: wheel units (120 = one detent) per iPad point (default {SCROLL_GAIN:g}; "
-                        "negative inverts)")
+    p.add_argument("--scroll-gain", type=float, default=None,
+                   help="two-finger scroll: wheel units (120 = one detent) per iPad point (default: computed so the "
+                        "content moves exactly as far as the fingers; negative inverts; an explicit value "
+                        "breaks the 1:1 and the iPad shift is scaled to it)")
+    p.add_argument("--scroll-px-per-detent", type=float, default=FLUTTER_PX_PER_DETENT,
+                   help="logical pixels one wheel detent scrolls in the app, for the 1:1 gain "
+                        f"(default {FLUTTER_PX_PER_DETENT:g}, Flutter/Saber)")
+    p.add_argument("--scroll-latency-ms", type=float, default=100.0,
+                   help="video round trip the iPad bridges with its local scroll shift (default 100)")
     p.add_argument("--pinch-gain", type=float, default=PINCH_GAIN,
                    help=f"pinch zoom: wheel units per unit of ln(scale) (default {PINCH_GAIN:g}; negative inverts)")
     p.add_argument("--no-gestures", action="store_true", help="ignore two-finger scroll and pinch")
@@ -98,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def make_display(args: argparse.Namespace, connect_video, hypr=None, encoder_argv=None) -> Display | None:
+def make_display(args: argparse.Namespace, connect_video, hypr=None, encoder_argv=None, wheel=None) -> Display | None:
     """Build the display mode, or None for pen only.
 
     Parameters
@@ -111,6 +117,8 @@ def make_display(args: argparse.Namespace, connect_video, hypr=None, encoder_arg
         Default is a real ``Hyprland``.
     encoder_argv : callable, optional
         ``encoder_argv(output_name, size)``; default runs wf-recorder with VAAPI.
+    wheel : WheelMapper, optional
+        Gets the computed scroll gain; the iPad gets the scroll model.
     """
     if args.no_display:
         return None
@@ -144,7 +152,9 @@ def make_display(args: argparse.Namespace, connect_video, hypr=None, encoder_arg
     desk_scale = args.desk_scale or max(1.0, round(args.desk_size[0] / 1366 * 4) / 4)
     return Display(hypr, connect_video, encoder_argv, mode=args.mode, output=args.output,
                    max_width=args.max_width, desk_name=args.desk_name, desk_size=args.desk_size,
-                   desk_scale=desk_scale, local_ink=not args.no_local_ink, fallback_argv=fallback_argv)
+                   desk_scale=desk_scale, local_ink=not args.no_local_ink, fallback_argv=fallback_argv, wheel=wheel,
+                   scroll_gain=args.scroll_gain, px_per_detent=args.scroll_px_per_detent,
+                   latency_ms=args.scroll_latency_ms)
 
 
 async def keep_layout(hypr, device: str, layout: str = "us") -> None:
@@ -222,7 +232,7 @@ async def run(args: argparse.Namespace, sink=None, hypr=None, encoder_argv=None,
                 log.error("cannot create the scroll device (%s); two-finger gestures are off", exc)
     wheel = None
     if wheel_sink is not None and not args.no_gestures:
-        wheel = WheelMapper(wheel_sink, args.scroll_gain, args.pinch_gain, taps=not args.no_taps)
+        wheel = WheelMapper(wheel_sink, SCROLL_GAIN if args.scroll_gain is None else args.scroll_gain, args.pinch_gain, taps=not args.no_taps)
     if args.tcp:
         host, port = args.tcp.rsplit(":", 1)
         connect = functools.partial(open_tcp, host, int(port))
@@ -232,7 +242,7 @@ async def run(args: argparse.Namespace, sink=None, hypr=None, encoder_argv=None,
         connect_video = functools.partial(open_usbmux, args.video_port, args.udid)
     if hypr is None:
         hypr = Hyprland()
-    display = make_display(args, connect_video, hypr, encoder_argv)
+    display = make_display(args, connect_video, hypr, encoder_argv, wheel=wheel)
     pin_task = None
     if wheel is not None and wheel.taps:
         pin_task = asyncio.create_task(keep_layout(hypr, DEVICE_SLUG))

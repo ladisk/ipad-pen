@@ -55,6 +55,8 @@ KIND_SIZE = 1
 KIND_AU = 2
 KIND_CONFIG = 3
 KIND_INK = 4
+KIND_SCROLL_MODEL = 5
+VIDEO_SCROLL_MODEL = struct.Struct("<ff")  # content points per finger point, latency in ms
 VIDEO_INK = struct.Struct("<BBBBBf")  # tool, r, g, b, a, width in video pixels
 VIDEO_CONFIG = struct.Struct("<B")  # flags
 CONFIG_LOCAL_INK = 0x01
@@ -392,7 +394,7 @@ async def read_video_frame(reader) -> tuple[int, bytes] | None:
     size, kind = VIDEO_HEADER.unpack(head)
     if size < 2 or size > MAX_VIDEO_FRAME:
         raise ProtocolError(f"bad video frame length {size}")
-    if kind not in (KIND_SIZE, KIND_AU, KIND_CONFIG, KIND_INK):
+    if kind not in (KIND_SIZE, KIND_AU, KIND_CONFIG, KIND_INK, KIND_SCROLL_MODEL):
         raise ProtocolError(f"unknown video message kind {kind}")
     return kind, await reader.readexactly(size - 1)
 
@@ -415,6 +417,26 @@ def encode_video_ink(tool: int, rgba: tuple[int, int, int, int], width: float) -
         Header (``u32`` length, kind 4) followed by ``u8`` tool, ``u8`` r, g, b, a, ``f32`` width.
     """
     return VIDEO_HEADER.pack(VIDEO_INK.size + 1, KIND_INK) + VIDEO_INK.pack(tool, *rgba, width)
+
+
+def encode_video_scroll_model(ratio_points: float, latency_ms: float = 100.0) -> bytes:
+    """Frame the scroll model message (kind 5).
+
+    Parameters
+    ----------
+    ratio_points : float
+        How far the content moves in iPad points per point of finger movement
+        (1.0 when the scroll is 1:1).
+    latency_ms : float, optional
+        Time the real picture needs to show a scroll step.
+
+    Returns
+    -------
+    bytes
+        Header (``u32`` length, kind 5) followed by two ``f32``.
+    """
+    return (VIDEO_HEADER.pack(VIDEO_SCROLL_MODEL.size + 1, KIND_SCROLL_MODEL)
+            + VIDEO_SCROLL_MODEL.pack(ratio_points, latency_ms))
 
 
 def tilt_degrees(altitude: float, azimuth: float) -> tuple[float, float]:

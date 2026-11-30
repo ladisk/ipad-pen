@@ -129,6 +129,7 @@ the connection on any other value. The iPad ignores a message of an unknown kind
 | 3    | config      | `u8` flags; bit 0 = local ink on. Sent first, once.             |
 | 1    | size        | `u16` width, `u16` height of the picture in pixels. Sent before the first access unit. |
 | 4    | ink style   | `u8` tool, `u8` r, `u8` g, `u8` b, `u8` a, `f32` width. Sent after the size, then at every change. |
+| 5    | scroll model | `f32` ratio, `f32` latency_ms (8 bytes, `struct.Struct("<ff")`). Sent after the size, then after every size change. |
 | 2    | access unit | one H.264 access unit (one picture), Annex-B (start code before every NAL unit) |
 
 The picture is H.264 High profile, no B-frames, in decode order with no
@@ -160,6 +161,16 @@ other, `color` `#RRGGBBAA`, `width` in logical pixels of its monitor, `pid`).
 It sends tool 0 when the file is missing, malformed or its `pid` is not alive,
 and only when local ink is on. The width is `logical * monitor scale *
 picture width / output width in pixels`.
+
+Scroll model (kind 5): `ratio` is how far the content moves in iPad points per
+point of finger movement in a scroll gesture (1.0 when the laptop scrolls 1:1;
+`--scroll-gain` set by hand scales it). `latency_ms` (default 100) is the time
+the video needs to show a scroll step. While the fingers scroll, the iPad shifts
+the picture by the sum of the finger steps of the last `latency_ms`, times
+`ratio` (content follows the fingers), clipped to the picture rectangle; the
+uncovered part stays black. A step older than `latency_ms` is assumed to be in
+the video. The shift is not used for pinch, and not without a scroll model. The
+laptop sends no scroll model when gestures are off.
 
 ## Compatibility
 

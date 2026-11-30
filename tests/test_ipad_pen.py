@@ -979,3 +979,49 @@ def test_switch_restarts_capture(tmp_path):
     tablet = [c[1] for c in hypr.calls if c[0] == "eval" and "tablet" in c[1]]
     assert 'output = "DP-1"' in tablet[0] and 'output = "HDMI-A-1"' in tablet[1]
     assert subprocess.run(["pgrep", "-P", str(os.getpid())], check=False, capture_output=True).returncode == 1
+
+
+def test_scroll_gain_1to1_values():
+    from ipad_pen.wheel import scroll_gain_1to1
+
+    # 3840x2160 output at 1.25 sent as 1920x1080 to a 1366x1024 pt iPad: 1366 pt wide picture
+    g = scroll_gain_1to1((1366.0, 1024.0), (1920, 1080), 3840, 1.25)
+    assert g == pytest.approx(3840 / 1366 / 1.25 * 120 / 53)
+    assert g == pytest.approx(5.092, abs=1e-3)
+    # eDP 1920x1080 at 1.25, sent as is
+    assert scroll_gain_1to1((1366.0, 1024.0), (1920, 1080), 1920, 1.25) == pytest.approx(2.546, abs=1e-3)
+    # a wide view is limited by its height: rect 1024 * 16/9 pt
+    assert scroll_gain_1to1((2000.0, 1000.0), (1920, 1080), 1920, 1.0, 120.0) == pytest.approx(1920 / (1000 * 16 / 9))
+    # other app: 2x the pixels per detent, half the gain
+    assert scroll_gain_1to1((1366.0, 1024.0), (1920, 1080), 1920, 1.25, 106.0) == pytest.approx(1.273, abs=1e-3)
+
+
+def test_encode_video_scroll_model():
+    from ipad_pen.protocol import encode_video_scroll_model
+
+    msg = encode_video_scroll_model(1.0, 100.0)
+    assert msg == struct.pack("<IBff", 9, 5, 1.0, 100.0)
+    assert asyncio.run(_read_one(msg)) == (5, struct.pack("<ff", 1.0, 100.0))
+
+
+def test_display_sets_gain_and_model(tmp_path):
+    sink = FakeSink()
+    wheel = WheelMapper(sink)
+    display = make_test_display(RecordingHyprland(), tmp_path, wheel=wheel)
+    display._view = (1366.0, 1024.0)
+    msg = display._scroll_model("DP-1", (1920, 1080))
+    assert wheel.scroll_gain == pytest.approx(5.092, abs=1e-3)
+    _, _, ratio, latency = struct.unpack("<IBff", msg)
+    assert ratio == pytest.approx(1.0) and latency == 100.0
+    # explicit gain: kept, ratio scaled
+    display = make_test_display(RecordingHyprland(), tmp_path, wheel=wheel, scroll_gain=2.546)
+    display._view = (1366.0, 1024.0)
+    ratio = struct.unpack("<IBff", display._scroll_model("DP-1", (1920, 1080)))[2]
+    assert wheel.scroll_gain == 2.546
+    assert ratio == pytest.approx(0.5, abs=1e-3)
+    # no wheel: nothing is sent
+    assert make_test_display(RecordingHyprland(), tmp_path)._scroll_model("DP-1", (1920, 1080)) == b""
+
+
+def test_scroll_gain_default_is_auto():
+    assert build_parser().parse_args([]).scroll_gain is None
