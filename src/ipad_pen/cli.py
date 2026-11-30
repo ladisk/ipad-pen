@@ -2,16 +2,18 @@
 
 import argparse
 import asyncio
+import contextlib
 import functools
 import logging
 import shutil
 import signal
 
 from ipad_pen.daemon import Display, open_tcp, open_usbmux, serve
+from ipad_pen.hyprland import Hyprland
 from ipad_pen.protocol import DEFAULT_PORT, VIDEO_PORT
 from ipad_pen.tablet import Mapper
 from ipad_pen.video import find_render_node, gsr_argv, wf_recorder_argv
-from ipad_pen.wheel import PINCH_GAIN, SCROLL_GAIN, WheelMapper
+from ipad_pen.wheel import DEVICE_SLUG, PINCH_GAIN, SCROLL_GAIN, WheelMapper
 
 log = logging.getLogger("ipad_pen")
 
@@ -78,6 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pinch-gain", type=float, default=PINCH_GAIN,
                    help=f"pinch zoom: wheel units per unit of ln(scale) (default {PINCH_GAIN:g}; negative inverts)")
     p.add_argument("--no-gestures", action="store_true", help="ignore two-finger scroll and pinch")
+    p.add_argument("--no-taps", action="store_true",
+                   help="ignore two-finger (undo) and three-finger (redo) taps")
     p.add_argument("--no-display", action="store_true", help="pen only: no video on the iPad")
     p.add_argument("--no-local-ink", action="store_true",
                    help="the iPad does not draw the current stroke itself (only the video shows it)")
@@ -143,6 +147,32 @@ def make_display(args: argparse.Namespace, connect_video, hypr=None, encoder_arg
                    desk_scale=desk_scale, local_ink=not args.no_local_ink, fallback_argv=fallback_argv)
 
 
+async def keep_layout(hypr, device: str, layout: str = "us") -> None:
+    """Pin the US keyboard layout of the virtual device, now and after every config reload.
+
+    The taps send the key code of Z; on a Slovenian layout that key is Y.
+    Errors are logged, never raised.
+
+    Parameters
+    ----------
+    hypr : Hyprland
+        Applies the per-device setting and reports config reloads.
+    device : str
+        Hyprland name of the virtual keyboard.
+    layout : str, optional
+        XKB layout name.
+    """
+
+    def apply() -> None:
+        try:
+            hypr.set_device_layout(device, layout)
+        except Exception as exc:  # noqa: BLE001 - keep running
+            log.warning("could not pin the %s layout of %s: %s", layout, device, exc)
+
+    await asyncio.to_thread(apply)
+    await hypr.watch_reload(apply)
+
+
 async def run(args: argparse.Namespace, sink=None, hypr=None, encoder_argv=None, wheel_sink=None) -> None:
     """Run the daemon.
 
@@ -192,7 +222,7 @@ async def run(args: argparse.Namespace, sink=None, hypr=None, encoder_argv=None,
                 log.error("cannot create the scroll device (%s); two-finger gestures are off", exc)
     wheel = None
     if wheel_sink is not None and not args.no_gestures:
-        wheel = WheelMapper(wheel_sink, args.scroll_gain, args.pinch_gain)
+        wheel = WheelMapper(wheel_sink, args.scroll_gain, args.pinch_gain, taps=not args.no_taps)
     if args.tcp:
         host, port = args.tcp.rsplit(":", 1)
         connect = functools.partial(open_tcp, host, int(port))
@@ -200,12 +230,21 @@ async def run(args: argparse.Namespace, sink=None, hypr=None, encoder_argv=None,
     else:
         connect = functools.partial(open_usbmux, args.port, args.udid)
         connect_video = functools.partial(open_usbmux, args.video_port, args.udid)
+    if hypr is None:
+        hypr = Hyprland()
     display = make_display(args, connect_video, hypr, encoder_argv)
+    pin_task = None
+    if wheel is not None and wheel.taps:
+        pin_task = asyncio.create_task(keep_layout(hypr, DEVICE_SLUG))
     try:
         await serve(connect, Mapper(sink, args.aspect, pressure=args.pressure), once=args.once, display=display, wheel=wheel)
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
         loop.remove_signal_handler(signal.SIGUSR1)
+        if pin_task is not None:
+            pin_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pin_task
         if wheel is not None:
             wheel.release()
         if own_wheel:

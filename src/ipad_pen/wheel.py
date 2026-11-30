@@ -6,11 +6,12 @@ import math
 from evdev import UInput
 from evdev import ecodes as e
 
-from ipad_pen.protocol import GESTURE_BEGIN, GESTURE_SCROLL, GESTURE_ZOOM, Gesture, Scroll, Zoom
+from ipad_pen.protocol import GESTURE_BEGIN, GESTURE_SCROLL, GESTURE_ZOOM, Gesture, Scroll, Tap, Zoom
 
 log = logging.getLogger("ipad_pen")
 
 DEVICE_NAME = "iPad Pen Scroll"
+DEVICE_SLUG = "ipad-pen-scroll"  # the name Hyprland gives it
 HI_RES = 120  # hi-res wheel units per detent
 # Hi-res units per iPad point of finger movement (120 / 15 = one detent per 15 pt).
 SCROLL_GAIN = 8.0
@@ -21,8 +22,16 @@ PINCH_GAIN = 1000.0
 # libinput calls a device a pointer when it has relative axes and a button,
 # and gives it wheel scrolling when it has REL_WHEEL or REL_WHEEL_HI_RES.
 CAPABILITIES = {
-    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.KEY_LEFTCTRL],
+    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_Z],
     e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_HWHEEL, e.REL_WHEEL_HI_RES, e.REL_HWHEEL_HI_RES],
+}
+
+
+# Key sequences of the finger taps: modifiers first, then the key. Keys are
+# pressed in this order and released in the reverse order.
+TAP_KEYS = {
+    2: (e.KEY_LEFTCTRL, e.KEY_Z),  # undo
+    3: (e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_Z),  # redo
 }
 
 
@@ -55,6 +64,8 @@ class WheelMapper:
         Hi-res wheel units per point of finger movement; negative inverts.
     pinch_gain : float, optional
         Hi-res wheel units per unit of ln(scale).
+    taps : bool, optional
+        Turn two- and three-finger taps into Ctrl+Z and Ctrl+Shift+Z.
 
     Notes
     -----
@@ -62,10 +73,12 @@ class WheelMapper:
     when the session ends, whatever the reason.
     """
 
-    def __init__(self, sink, scroll_gain: float = SCROLL_GAIN, pinch_gain: float = PINCH_GAIN):
+    def __init__(self, sink, scroll_gain: float = SCROLL_GAIN, pinch_gain: float = PINCH_GAIN,
+                 taps: bool = True):
         self.sink = sink
         self.scroll_gain = scroll_gain
         self.pinch_gain = pinch_gain
+        self.taps = taps
         self.ctrl_down = False
         self._acc = {"v": 0.0, "h": 0.0, "z": 0.0}  # fractional hi-res units
         self._legacy = {"v": 0, "h": 0, "z": 0}  # whole hi-res units not yet in a detent
@@ -76,7 +89,7 @@ class WheelMapper:
 
         Parameters
         ----------
-        frame : Gesture, Scroll or Zoom
+        frame : Gesture, Scroll, Zoom or Tap
             Frame from the iPad.
         """
         try:
@@ -86,6 +99,8 @@ class WheelMapper:
                 self._scroll(frame)
             elif isinstance(frame, Zoom):
                 self._zoom(frame)
+            elif isinstance(frame, Tap) and self.taps:
+                self._tap(frame)
         except Exception:
             self.release()  # never leave Ctrl held after an error
             raise
@@ -107,6 +122,25 @@ class WheelMapper:
         elif g.gesture == GESTURE_SCROLL and g.phase == GESTURE_BEGIN:
             self._acc["v"] = self._acc["h"] = 0.0
             self._legacy["v"] = self._legacy["h"] = 0
+
+    def _tap(self, t: Tap) -> None:
+        keys = TAP_KEYS.get(t.fingers)
+        if keys is None:
+            return
+        if self.ctrl_down:
+            return  # a pinch holds Ctrl; a tap now would be a different shortcut
+        log.info("%d-finger tap", t.fingers)
+        pressed = []
+        try:
+            for key in keys:
+                pressed.append(key)
+                self.sink.emit([(e.EV_KEY, key, 1)])
+        finally:
+            for key in reversed(pressed):  # never leave a key held
+                try:
+                    self.sink.emit([(e.EV_KEY, key, 0)])
+                except Exception as exc:  # noqa: BLE001 - device may be gone already
+                    log.warning("could not release key %d: %s", key, exc)
 
     def _press(self) -> None:
         if not self.ctrl_down:

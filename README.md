@@ -185,6 +185,13 @@ inverts), `--pinch-gain` (wheel units per unit of ln(scale)), or turn it off
 with `--no-gestures`. Ctrl is released at the end of the pinch and when the
 connection ends.
 
+Taps: a two-finger tap is undo (Ctrl+Z), a three-finger tap is redo
+(Ctrl+Shift+Z), sent as keys from the same "iPad Pen Scroll" device;
+`--no-taps` turns them off. Because the key code of Z is Y on a Slovenian
+layout, the daemon pins the layout of that device to US with
+`hl.device({ name = "ipad-pen-scroll", kb_layout = "us" })` (`hyprctl eval`)
+at start and after every Hyprland config reload.
+
 Events: `ABS_X`/`ABS_Y` (0..32767), `ABS_PRESSURE` (0..4095),
 `ABS_TILT_X`/`ABS_TILT_Y` (-90..90 deg), `BTN_TOOL_PEN`, `BTN_TOUCH`,
 `BTN_STYLUS` (Pencil double tap).

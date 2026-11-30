@@ -4,7 +4,7 @@ import Foundation
 enum Wire {
     static let port: UInt16 = 27015
     static let videoPort: UInt16 = 27016
-    static let version: UInt16 = 3
+    static let version: UInt16 = 4
 
     static let typeHello: UInt8 = 1
     static let typeSample: UInt8 = 2
@@ -12,6 +12,7 @@ enum Wire {
     static let typeGesture: UInt8 = 4
     static let typeScroll: UInt8 = 5
     static let typeZoom: UInt8 = 6
+    static let typeTap: UInt8 = 7
 
     static let gestureScroll: UInt8 = 1
     static let gestureZoom: UInt8 = 2
@@ -75,6 +76,14 @@ enum Wire {
         var d = Data()
         d.append(typeZoom)
         d.appendLE(Float(scale))
+        return d
+    }
+
+    // Tap of 2 or 3 fingers (version 4): undo and redo.
+    static func tap(fingers: UInt8) -> Data {
+        var d = Data()
+        d.append(typeTap)
+        d.append(fingers)
         return d
     }
 

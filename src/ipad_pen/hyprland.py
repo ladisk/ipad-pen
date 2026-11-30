@@ -149,6 +149,12 @@ class Hyprland:
             raise ValueError(f"bad output name {name!r}")
         self.eval(f'hl.config({{ input = {{ tablet = {{ output = "{name}" }} }} }})')
 
+    def set_device_layout(self, name: str, layout: str = "us") -> None:
+        """Pin the keyboard layout of one input device (a per-device ``hl.device``)."""
+        if not NAME_RE.match(name) or not NAME_RE.match(layout):
+            raise ValueError(f"bad device name or layout {name!r} {layout!r}")
+        self.eval(f'hl.device({{ name = "{name}", kb_layout = "{layout}" }})')
+
     def eval(self, lua: str) -> None:
         """Run Lua in the Hyprland config (``hyprctl eval``)."""
         self._ok("eval", lua)

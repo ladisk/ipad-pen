@@ -98,6 +98,19 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
         pinch.delegate = self
         view.addGestureRecognizer(pinch)
 
+        // Taps: two fingers = undo, three fingers = redo. A tap waits for the
+        // pan and the pinch to fail (they fail when the fingers lift without
+        // moving), so a scroll or pinch never ends as a tap and scrolling is not
+        // delayed. The two-finger tap also waits for the three-finger tap, so it
+        // fires a short moment after the lift.
+        let tap3 = makeTap(fingers: 3)
+        let tap2 = makeTap(fingers: 2)
+        for tap in [tap2, tap3] {
+            tap.require(toFail: pan)
+            tap.require(toFail: pinch)
+        }
+        tap2.require(toFail: tap3)
+
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         view.addInteraction(pencil)
@@ -397,6 +410,22 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         return touch.type != .pencil
+    }
+
+    private func makeTap(fingers: Int) -> UITapGestureRecognizer {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.numberOfTouchesRequired = fingers
+        tap.numberOfTapsRequired = 1
+        tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+        return tap
+    }
+
+    @objc private func handleTap(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended else { return }
+        server.send(Wire.tap(fingers: UInt8(tap.numberOfTouchesRequired)))
     }
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {

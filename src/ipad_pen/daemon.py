@@ -13,6 +13,7 @@ from ipad_pen.protocol import (
     Hello,
     ProtocolError,
     Scroll,
+    Tap,
     Zoom,
     encode_video,
     encode_video_config,
@@ -383,7 +384,7 @@ async def run_session(reader, mapper: Mapper, display: Display | None = None, wh
     display : Display, optional
         Started on the first version 2 hello; None means pen only.
     wheel : WheelMapper, optional
-        Receives the two-finger gesture frames; None ignores them.
+        Receives the finger gesture and tap frames; None ignores them.
     """
     display_task = None
     try:
@@ -396,7 +397,7 @@ async def run_session(reader, mapper: Mapper, display: Display | None = None, wh
                          frame.width_px, frame.height_px, frame.version)
                 if display is not None and display_task is None and frame.has_display:
                     display_task = asyncio.create_task(_run_display(display, frame, mapper))
-            if isinstance(frame, (Gesture, Scroll, Zoom)):
+            if isinstance(frame, (Gesture, Scroll, Zoom, Tap)):
                 if wheel is not None:
                     wheel.handle(frame)
             else:

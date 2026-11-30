@@ -6,8 +6,8 @@ import struct
 from dataclasses import dataclass
 
 MAGIC = b"IPEN"
-VERSION = 3
-VERSIONS = (1, 2, 3)
+VERSION = 4
+VERSIONS = (1, 2, 3, 4)
 DEFAULT_PORT = 27015
 VIDEO_PORT = 27016
 
@@ -17,6 +17,7 @@ TYPE_BUTTON = 3
 TYPE_GESTURE = 4
 TYPE_SCROLL = 5
 TYPE_ZOOM = 6
+TYPE_TAP = 7
 
 GESTURE_SCROLL = 1
 GESTURE_ZOOM = 2
@@ -32,17 +33,19 @@ PHASE_CANCEL = 3
 HELLO_HEAD = struct.Struct("<B4sH")  # type, magic, version
 HELLO_V1 = struct.Struct("<B4sHff")  # + width_pt, height_pt
 HELLO_V2 = struct.Struct("<B4sHffHHf")  # + width_px, height_px, scale
-HELLO_SIZES = {1: HELLO_V1.size, 2: HELLO_V2.size, 3: HELLO_V2.size}
+HELLO_SIZES = {1: HELLO_V1.size, 2: HELLO_V2.size, 3: HELLO_V2.size, 4: HELLO_V2.size}
 SAMPLE = struct.Struct("<BBfffffd")  # type, phase, x, y, pressure, altitude, azimuth, t
 BUTTON = struct.Struct("<BBd")  # type, button, t
 
 GESTURE = struct.Struct("<BBB")  # type, gesture, phase (version 3)
 SCROLL = struct.Struct("<Bff")  # type, dx, dy in points (version 3)
 ZOOM = struct.Struct("<Bf")  # type, scale factor since the previous zoom frame (version 3)
+TAP = struct.Struct("<BB")  # type, finger count (version 4)
 
 FRAME_SIZES = {
     TYPE_SAMPLE: SAMPLE.size, TYPE_BUTTON: BUTTON.size,
     TYPE_GESTURE: GESTURE.size, TYPE_SCROLL: SCROLL.size, TYPE_ZOOM: ZOOM.size,
+    TYPE_TAP: TAP.size,
 }
 
 # Video connection: u32 length (kind byte + payload), u8 kind, payload.
@@ -180,7 +183,20 @@ class Zoom:
     scale: float
 
 
-Frame = Hello | Sample | Button | Gesture | Scroll | Zoom
+@dataclass(frozen=True)
+class Tap:
+    """A tap of several fingers at once (version 4).
+
+    Attributes
+    ----------
+    fingers : int
+        Number of fingers: 2 (undo) or 3 (redo).
+    """
+
+    fingers: int
+
+
+Frame = Hello | Sample | Button | Gesture | Scroll | Zoom | Tap
 
 
 def encode(frame: Frame) -> bytes:
@@ -188,7 +204,7 @@ def encode(frame: Frame) -> bytes:
 
     Parameters
     ----------
-    frame : Hello, Sample, Button, Gesture, Scroll or Zoom
+    frame : Hello, Sample, Button, Gesture, Scroll, Zoom or Tap
         Frame to encode.
 
     Returns
@@ -214,6 +230,8 @@ def encode(frame: Frame) -> bytes:
         return SCROLL.pack(TYPE_SCROLL, frame.dx, frame.dy)
     if isinstance(frame, Zoom):
         return ZOOM.pack(TYPE_ZOOM, frame.scale)
+    if isinstance(frame, Tap):
+        return TAP.pack(TYPE_TAP, frame.fingers)
     raise TypeError(f"not a frame: {frame!r}")
 
 
@@ -227,7 +245,7 @@ def decode(data: bytes) -> Frame:
 
     Returns
     -------
-    Hello, Sample, Button, Gesture, Scroll or Zoom
+    Hello, Sample, Button, Gesture, Scroll, Zoom or Tap
         The decoded frame.
 
     Raises
@@ -255,6 +273,8 @@ def decode(data: bytes) -> Frame:
         return Scroll(*SCROLL.unpack(data)[1:])
     if kind == TYPE_ZOOM:
         return Zoom(*ZOOM.unpack(data)[1:])
+    if kind == TYPE_TAP:
+        return Tap(*TAP.unpack(data)[1:])
     raise ProtocolError(f"unknown frame type {kind}")
 
 
@@ -268,7 +288,7 @@ async def read_frame(reader) -> Frame | None:
 
     Returns
     -------
-    Hello, Sample, Button, Gesture, Scroll, Zoom or None
+    Hello, Sample, Button, Gesture, Scroll, Zoom, Tap or None
         The frame, or None at a clean end of stream.
     """
     head = await reader.read(1)

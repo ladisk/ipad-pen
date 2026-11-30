@@ -1,4 +1,4 @@
-# iPad Pen protocol, version 3
+# iPad Pen protocol, version 4
 
 The iPad app listens on two TCP ports on its loopback address (127.0.0.1).
 The laptop connects to both through usbmux (the USB channel). Each port
@@ -23,15 +23,15 @@ Sent when a client connects, and again when the view size changes.
 |--------|--------|----------------------------------------------|
 | 0      | u8     | type = 1                                     |
 | 1      | 4 byte | magic `IPEN`                                 |
-| 5      | u16    | protocol version (1, 2 or 3)                 |
+| 5      | u16    | protocol version (1, 2, 3 or 4)              |
 | 7      | f32    | view width in points                         |
 | 11     | f32    | view height in points                        |
 | 15     | u16    | view width in display pixels (version 2)     |
 | 17     | u16    | view height in display pixels (version 2)    |
 | 19     | f32    | scale, display pixels per point (version 2)  |
 
-Version 3 has the layout of version 2 and adds the finger gesture frames
-(types 4 to 6, below). Version 1 is 15 bytes (`struct.Struct("<B4sHff")`), version 2 is 23 bytes
+Versions 3 and 4 have the layout of version 2. Version 3 adds the finger
+gesture frames (types 4 to 6, below), version 4 the tap frame (type 7). Version 1 is 15 bytes (`struct.Struct("<B4sHff")`), version 2 is 23 bytes
 (`struct.Struct("<B4sHffHHf")`). The app is landscape only, so width > height
 (2732 x 2048 px, scale 2 on the 12.9" iPad Pro).
 
@@ -89,6 +89,21 @@ Pen Scroll") and a pinch into Ctrl + wheel. While a zoom is active it ignores
 scroll frames. It releases Ctrl at the end of the zoom gesture, when the
 session ends and when it stops.
 
+## Finger taps (version 4)
+
+Tap (type 7, 2 bytes, `struct.Struct("<BB")`): `u8` type = 7, `u8` finger
+count, 2 or 3. Sent once when that many fingers touch the glass together
+and lift again without moving (a scroll or pinch is never a tap). The same
+palm guard as for gestures applies. The app sends the frame a short moment
+after the lift, because it waits to see whether a third finger follows. Only
+after a version 4 hello.
+
+The laptop types Ctrl+Z for 2 and Ctrl+Shift+Z for 3 on "iPad Pen Scroll",
+keys pressed in that order and released in reverse, one SYN after each. It
+ignores a tap while a pinch holds Ctrl, and a count other than 2 or 3. It
+pins the keyboard layout of that device to US (see README), because the key
+code of Z is Y on a Slovenian layout.
+
 ## Video connection (port 27016)
 
 The laptop sends messages. Each message:
@@ -144,9 +159,9 @@ picture width / output width in pixels`.
 A receiver drops the connection on an unknown type or an unknown version.
 A new frame type or a changed layout needs a new version number.
 
-The laptop accepts version 1, 2 and 3 hellos. Daemon and app are updated
-together: an old daemon drops a version 3 hello, and a version 2 app never
-sends gesture frames. The pen frames (types 1 to 3) did not change.
+The laptop accepts version 1, 2, 3 and 4 hellos. Daemon and app are updated
+together: an old daemon drops a version 4 hello, and a version 2 app never
+sends gesture frames (a version 3 app, no taps). The pen frames (types 1 to 3) did not change.
 
 With a version 1 hello (an old app) the laptop does not open the video
 connection and works as a pen tablet only.

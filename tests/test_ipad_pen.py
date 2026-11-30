@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from evdev import ecodes as e
 
-from ipad_pen.cli import build_parser, make_display, run
+from ipad_pen.cli import build_parser, keep_layout, make_display, run
 from ipad_pen.hyprland import Hyprland, right_edge
 from ipad_pen.protocol import (
     CONFIG_LOCAL_INK,
@@ -31,6 +31,7 @@ from ipad_pen.protocol import (
     PHASE_UP,
     SAMPLE,
     SCROLL,
+    TAP,
     VIDEO_SIZE,
     ZOOM,
     Button,
@@ -39,6 +40,7 @@ from ipad_pen.protocol import (
     ProtocolError,
     Sample,
     Scroll,
+    Tap,
     Zoom,
     decode,
     encode,
@@ -85,7 +87,7 @@ def test_bad_frames():
     with pytest.raises(ProtocolError):
         decode(bytes(bad))
     future = bytearray(encode(Hello(2, 1.0, 1.0)))
-    future[5:7] = (4).to_bytes(2, "little")
+    future[5:7] = (5).to_bytes(2, "little")
     with pytest.raises(ProtocolError):
         decode(bytes(future))
 
@@ -586,6 +588,75 @@ def test_ctrl_released_on_disconnect():
     asyncio.run(scenario())
     assert keys(wheel_sink) == [(e.KEY_LEFTCTRL, 1), (e.KEY_LEFTCTRL, 0)]
     assert wheel_events(wheel_sink, e.REL_WHEEL_HI_RES) == [round(math.log(1.2) * 1000)]
+
+
+# --- finger taps (protocol version 4) -------------------------------------------
+
+def test_tap_frame():
+    assert TAP.size == 2 and encode(Tap(3)) == bytes([7, 3]) and decode(bytes([7, 2])) == Tap(2)
+    assert decode(encode(Hello(4, 1366.0, 1024.0, 2732, 2048, 2.0))).version == 4
+
+    async def read_all():
+        r = _reader(encode(Hello(4, 1.0, 1.0, 2, 2, 2.0)) + encode(Tap(2)) + encode(Tap(3)))
+        return [await read_frame(r) for _ in range(4)]
+
+    got = asyncio.run(read_all())
+    assert got[1:] == [Tap(2), Tap(3), None]
+
+
+def test_tap_key_sequences():
+    assert {e.KEY_LEFTSHIFT, e.KEY_Z} <= set(WHEEL_CAPS[e.EV_KEY])
+    sink = FakeSink()
+    w = WheelMapper(sink)
+    w.handle(Tap(2))
+    w.handle(Tap(3))
+    w.handle(Tap(1))  # ignored
+    ctrl, shift, z = e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_Z
+    assert keys(sink) == [(ctrl, 1), (z, 1), (z, 0), (ctrl, 0),
+                          (ctrl, 1), (shift, 1), (z, 1), (z, 0), (shift, 0), (ctrl, 0)]
+    assert all(len(f) == 1 for f in sink.frames)  # a SYN after every key event
+    assert not w.ctrl_down
+
+
+def test_tap_skipped_during_pinch_and_when_off():
+    sink = FakeSink()
+    w = WheelMapper(sink)
+    w.handle(Gesture(GESTURE_ZOOM, GESTURE_BEGIN))
+    w.handle(Tap(2))
+    assert keys(sink) == [(e.KEY_LEFTCTRL, 1)]
+    off = FakeSink()
+    WheelMapper(off, taps=False).handle(Tap(2))
+    assert off.events() == []
+
+
+def test_tap_releases_keys_on_error():
+    class FailOnZ(FakeSink):
+        def emit(self, events):
+            if (e.EV_KEY, e.KEY_Z, 1) in events:
+                raise OSError("device gone")
+            super().emit(events)
+
+    sink = FailOnZ()
+    with pytest.raises(OSError):
+        WheelMapper(sink).handle(Tap(3))
+    assert keys(sink) == [(e.KEY_LEFTCTRL, 1), (e.KEY_LEFTSHIFT, 1), (e.KEY_Z, 0), (e.KEY_LEFTSHIFT, 0),
+                          (e.KEY_LEFTCTRL, 0)]
+
+
+def test_device_layout_pinned_and_reapplied():
+    hypr = RecordingHyprland()
+
+    async def scenario():
+        task = asyncio.create_task(keep_layout(hypr, "ipad-pen-scroll"))
+        await asyncio.sleep(0.05)
+        hypr.reload_callbacks[0]()
+        task.cancel()
+
+    asyncio.run(scenario())
+    lua = ("eval", 'hl.device({ name = "ipad-pen-scroll", kb_layout = "us" })')
+    assert hypr.calls == [lua, lua]
+    with pytest.raises(ValueError):
+        hypr.set_device_layout('x" })', "us")
 
 
 # --- Hyprland config reload ---------------------------------------------------
