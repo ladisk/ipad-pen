@@ -22,7 +22,7 @@ PINCH_GAIN = 1000.0
 # libinput calls a device a pointer when it has relative axes and a button,
 # and gives it wheel scrolling when it has REL_WHEEL or REL_WHEEL_HI_RES.
 CAPABILITIES = {
-    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_Z],
+    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_Z, e.KEY_Y],
     e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_HWHEEL, e.REL_WHEEL_HI_RES, e.REL_HWHEEL_HI_RES],
 }
 
@@ -31,7 +31,8 @@ CAPABILITIES = {
 # pressed in this order and released in the reverse order.
 TAP_KEYS = {
     2: (e.KEY_LEFTCTRL, e.KEY_Z),  # undo
-    3: (e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_Z),  # redo
+    # Ctrl+Y, not Ctrl+Shift+Z: Saber also matches Ctrl+Shift+Z as undo.
+    3: (e.KEY_LEFTCTRL, e.KEY_Y),  # redo
 }
 
 
@@ -65,7 +66,7 @@ class WheelMapper:
     pinch_gain : float, optional
         Hi-res wheel units per unit of ln(scale).
     taps : bool, optional
-        Turn two- and three-finger taps into Ctrl+Z and Ctrl+Shift+Z.
+        Turn two- and three-finger taps into Ctrl+Z and Ctrl+Y.
 
     Notes
     -----

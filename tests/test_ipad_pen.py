@@ -606,15 +606,15 @@ def test_tap_frame():
 
 
 def test_tap_key_sequences():
-    assert {e.KEY_LEFTSHIFT, e.KEY_Z} <= set(WHEEL_CAPS[e.EV_KEY])
+    assert {e.KEY_Y, e.KEY_Z} <= set(WHEEL_CAPS[e.EV_KEY])
     sink = FakeSink()
     w = WheelMapper(sink)
     w.handle(Tap(2))
     w.handle(Tap(3))
     w.handle(Tap(1))  # ignored
-    ctrl, shift, z = e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_Z
+    ctrl, y, z = e.KEY_LEFTCTRL, e.KEY_Y, e.KEY_Z
     assert keys(sink) == [(ctrl, 1), (z, 1), (z, 0), (ctrl, 0),
-                          (ctrl, 1), (shift, 1), (z, 1), (z, 0), (shift, 0), (ctrl, 0)]
+                          (ctrl, 1), (y, 1), (y, 0), (ctrl, 0)]
     assert all(len(f) == 1 for f in sink.frames)  # a SYN after every key event
     assert not w.ctrl_down
 
@@ -639,9 +639,8 @@ def test_tap_releases_keys_on_error():
 
     sink = FailOnZ()
     with pytest.raises(OSError):
-        WheelMapper(sink).handle(Tap(3))
-    assert keys(sink) == [(e.KEY_LEFTCTRL, 1), (e.KEY_LEFTSHIFT, 1), (e.KEY_Z, 0), (e.KEY_LEFTSHIFT, 0),
-                          (e.KEY_LEFTCTRL, 0)]
+        WheelMapper(sink).handle(Tap(2))
+    assert keys(sink) == [(e.KEY_LEFTCTRL, 1), (e.KEY_Z, 0), (e.KEY_LEFTCTRL, 0)]
 
 
 def test_device_layout_pinned_and_reapplied():

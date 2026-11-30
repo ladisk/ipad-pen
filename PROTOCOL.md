@@ -105,7 +105,7 @@ never `BTN_TOUCH`), waits 15 ms, presses and releases `BTN_LEFT` on "iPad Pen
 Scroll" with 15 ms between, and takes the pen out of proximity again. The
 position of a 2 or 3 finger tap is not used.
 
-The laptop types Ctrl+Z for 2 and Ctrl+Shift+Z for 3 on "iPad Pen Scroll",
+The laptop types Ctrl+Z for 2 and Ctrl+Y for 3 on "iPad Pen Scroll",
 keys pressed in that order and released in reverse, one SYN after each. It
 ignores a tap while a pinch holds Ctrl, and a count other than 2 or 3. It
 pins the keyboard layout of that device to US (see README), because the key
