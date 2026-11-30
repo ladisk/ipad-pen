@@ -69,6 +69,7 @@ class WheelMapper:
         self.ctrl_down = False
         self._acc = {"v": 0.0, "h": 0.0, "z": 0.0}  # fractional hi-res units
         self._legacy = {"v": 0, "h": 0, "z": 0}  # whole hi-res units not yet in a detent
+        self._stats = {"frames": 0, "units": 0}  # per gesture, for the log
 
     def handle(self, frame) -> None:
         """Process one decoded frame; other frames are ignored.
@@ -90,6 +91,12 @@ class WheelMapper:
             raise
 
     def _gesture(self, g: Gesture) -> None:
+        kind = "zoom" if g.gesture == GESTURE_ZOOM else "scroll"
+        if g.phase == GESTURE_BEGIN:
+            self._stats = {"frames": 0, "units": 0}
+            log.info("%s begin", kind)
+        else:
+            log.info("%s end: %d frames, %d hi-res units", kind, self._stats["frames"], self._stats["units"])
         if g.gesture == GESTURE_ZOOM:
             if g.phase == GESTURE_BEGIN:
                 self._acc["z"] = 0.0
@@ -123,6 +130,7 @@ class WheelMapper:
         self._acc[axis] = acc - whole
         if whole == 0:
             return []
+        self._stats["units"] += abs(whole)
         ev = [(e.EV_REL, hires_code, whole)]
         legacy = self._legacy[axis] + whole
         detents = int(legacy / HI_RES)
@@ -132,6 +140,7 @@ class WheelMapper:
         return ev
 
     def _scroll(self, s: Scroll) -> None:
+        self._stats["frames"] += 1
         if self.ctrl_down:
             return  # a pinch is going on; the drift of the fingers must not scroll
         if not (math.isfinite(s.dx) and math.isfinite(s.dy)):
@@ -146,6 +155,7 @@ class WheelMapper:
     def _zoom(self, z: Zoom) -> None:
         if not (math.isfinite(z.scale) and z.scale > 0):
             return
+        self._stats["frames"] += 1
         if not self.ctrl_down:
             self._press()  # zoom frame without a begin frame
         ev = self._axis("z", math.log(z.scale) * self.pinch_gain, e.REL_WHEEL_HI_RES, e.REL_WHEEL)
