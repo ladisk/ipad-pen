@@ -182,7 +182,7 @@ daemon makes a second virtual device, "iPad Pen Scroll" (wheel only), for
 this; the scroll goes to the window under the pointer. By default the
 scroll is 1:1: the content moves as far as the fingers. The daemon computes the
 gain from the iPad view size, the picture size, the output width and scale, and
-the pixels one wheel detent scrolls (`--scroll-px-per-detent`, default 53 = Flutter/Saber;
+the pixels one wheel detent scrolls (`--scroll-px-per-detent`, default 80 = Saber, measured;
 another app needs its own value). The iPad also shifts the picture at once by the finger
 movement of the last `--scroll-latency-ms` (default 100) until the real video
 catches up. `--scroll-gain` (wheel units per iPad point, 120 = one detent; negative

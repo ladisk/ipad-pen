@@ -19,12 +19,15 @@ SCROLL_GAIN = 8.0
 # Flutter's GTK embedder multiplies the GDK smooth scroll delta (1.0 per wheel
 # detent) by 53 (kScrollOffsetMultiplier, taken from Chromium) and by the GTK
 # window scale factor; the view divides by the same device pixel ratio again, so
-# the pan is 53 logical px per detent (flutter engine
-# shell/platform/linux/fl_scrolling_manager.cc:108-110). Saber pans by exactly
-# that scrollDelta (interactive_canvas.dart, _receivedPointerSignal). Hyprland's
-# input:scroll_factor is 1.0 here. Other apps differ (Xournal++ scrolls by a
-# fraction of the page step), see --scroll-px-per-detent.
-FLUTTER_PX_PER_DETENT = 53.0
+# in theory the pan is 53 logical px per detent (flutter engine
+# shell/platform/linux/fl_scrolling_manager.cc:108-110). Measured in Saber on
+# Hyprland (4K, scale 1.25, one REL_WHEEL_HI_RES -120 step, screenshots before
+# and after): 100 physical px = 80 logical px, 1.5 x 53, because GDK delivers
+# 1.5 per detent here (Wayland axis value 15, GTK divides by 10). Saber pans by
+# exactly that scrollDelta (interactive_canvas.dart, _receivedPointerSignal).
+# Other apps differ (Xournal++ scrolls by a fraction of the page step), see
+# --scroll-px-per-detent.
+FLUTTER_PX_PER_DETENT = 80.0
 # Hi-res units per unit of ln(scale): doubling the distance of the fingers gives
 # about 6 detents of Ctrl + wheel.
 PINCH_GAIN = 1000.0

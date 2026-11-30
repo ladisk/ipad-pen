@@ -986,10 +986,10 @@ def test_scroll_gain_1to1_values():
 
     # 3840x2160 output at 1.25 sent as 1920x1080 to a 1366x1024 pt iPad: 1366 pt wide picture
     g = scroll_gain_1to1((1366.0, 1024.0), (1920, 1080), 3840, 1.25)
-    assert g == pytest.approx(3840 / 1366 / 1.25 * 120 / 53)
-    assert g == pytest.approx(5.092, abs=1e-3)
+    assert g == pytest.approx(3840 / 1366 / 1.25 * 120 / 80)
+    assert g == pytest.approx(3.373, abs=1e-3)
     # eDP 1920x1080 at 1.25, sent as is
-    assert scroll_gain_1to1((1366.0, 1024.0), (1920, 1080), 1920, 1.25) == pytest.approx(2.546, abs=1e-3)
+    assert scroll_gain_1to1((1366.0, 1024.0), (1920, 1080), 1920, 1.25) == pytest.approx(1.687, abs=1e-3)
     # a wide view is limited by its height: rect 1024 * 16/9 pt
     assert scroll_gain_1to1((2000.0, 1000.0), (1920, 1080), 1920, 1.0, 120.0) == pytest.approx(1920 / (1000 * 16 / 9))
     # other app: 2x the pixels per detent, half the gain
@@ -1010,14 +1010,14 @@ def test_display_sets_gain_and_model(tmp_path):
     display = make_test_display(RecordingHyprland(), tmp_path, wheel=wheel)
     display._view = (1366.0, 1024.0)
     msg = display._scroll_model("DP-1", (1920, 1080))
-    assert wheel.scroll_gain == pytest.approx(5.092, abs=1e-3)
+    assert wheel.scroll_gain == pytest.approx(3.373, abs=1e-3)
     _, _, ratio, latency = struct.unpack("<IBff", msg)
     assert ratio == pytest.approx(1.0) and latency == 100.0
     # explicit gain: kept, ratio scaled
-    display = make_test_display(RecordingHyprland(), tmp_path, wheel=wheel, scroll_gain=2.546)
+    display = make_test_display(RecordingHyprland(), tmp_path, wheel=wheel, scroll_gain=1.6867)
     display._view = (1366.0, 1024.0)
     ratio = struct.unpack("<IBff", display._scroll_model("DP-1", (1920, 1080)))[2]
-    assert wheel.scroll_gain == 2.546
+    assert wheel.scroll_gain == 1.6867
     assert ratio == pytest.approx(0.5, abs=1e-3)
     # no wheel: nothing is sent
     assert make_test_display(RecordingHyprland(), tmp_path)._scroll_model("DP-1", (1920, 1080)) == b""
