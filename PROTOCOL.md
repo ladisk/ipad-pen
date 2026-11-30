@@ -91,12 +91,19 @@ session ends and when it stops.
 
 ## Finger taps (version 4)
 
-Tap (type 7, 2 bytes, `struct.Struct("<BB")`): `u8` type = 7, `u8` finger
-count, 2 or 3. Sent once when that many fingers touch the glass together
+Tap (type 7, 10 bytes, `struct.Struct("<BBff")`): `u8` type = 7, `u8` finger
+count (1, 2 or 3), `f32` x, `f32` y: the centre of the tap as a fraction of
+the picture (the whole view without video), like a sample. Sent once when that many fingers touch the glass together
 and lift again without moving (a scroll or pinch is never a tap). The same
 palm guard as for gestures applies. The app sends the frame a short moment
 after the lift, because it waits to see whether a third finger follows. Only
 after a version 4 hello.
+
+A one-finger tap outside the picture is not sent. The laptop turns it into a
+left click: it moves the cursor with the tablet (pen in proximity, pressure 0,
+never `BTN_TOUCH`), waits 15 ms, presses and releases `BTN_LEFT` on "iPad Pen
+Scroll" with 15 ms between, and takes the pen out of proximity again. The
+position of a 2 or 3 finger tap is not used.
 
 The laptop types Ctrl+Z for 2 and Ctrl+Shift+Z for 3 on "iPad Pen Scroll",
 keys pressed in that order and released in reverse, one SYN after each. It

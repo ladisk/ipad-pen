@@ -40,7 +40,7 @@ BUTTON = struct.Struct("<BBd")  # type, button, t
 GESTURE = struct.Struct("<BBB")  # type, gesture, phase (version 3)
 SCROLL = struct.Struct("<Bff")  # type, dx, dy in points (version 3)
 ZOOM = struct.Struct("<Bf")  # type, scale factor since the previous zoom frame (version 3)
-TAP = struct.Struct("<BB")  # type, finger count (version 4)
+TAP = struct.Struct("<BBff")  # type, finger count, x, y (version 4)
 
 FRAME_SIZES = {
     TYPE_SAMPLE: SAMPLE.size, TYPE_BUTTON: BUTTON.size,
@@ -190,10 +190,15 @@ class Tap:
     Attributes
     ----------
     fingers : int
-        Number of fingers: 2 (undo) or 3 (redo).
+        Number of fingers: 1 (click), 2 (undo) or 3 (redo).
+    x, y : float
+        Centre of the tap as a fraction of the picture (view without video),
+        the same coordinates as a Pencil sample. Only a click uses it.
     """
 
     fingers: int
+    x: float = 0.0
+    y: float = 0.0
 
 
 Frame = Hello | Sample | Button | Gesture | Scroll | Zoom | Tap
@@ -231,7 +236,7 @@ def encode(frame: Frame) -> bytes:
     if isinstance(frame, Zoom):
         return ZOOM.pack(TYPE_ZOOM, frame.scale)
     if isinstance(frame, Tap):
-        return TAP.pack(TYPE_TAP, frame.fingers)
+        return TAP.pack(TYPE_TAP, frame.fingers, frame.x, frame.y)
     raise TypeError(f"not a frame: {frame!r}")
 
 

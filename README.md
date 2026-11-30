@@ -185,7 +185,8 @@ inverts), `--pinch-gain` (wheel units per unit of ln(scale)), or turn it off
 with `--no-gestures`. Ctrl is released at the end of the pinch and when the
 connection ends.
 
-Taps: a two-finger tap is undo (Ctrl+Z), a three-finger tap is redo
+Taps: a one-finger tap is a left click at that point (hover with the pen,
+then a click on "iPad Pen Scroll"; nothing is drawn), a two-finger tap is undo (Ctrl+Z), a three-finger tap is redo
 (Ctrl+Shift+Z), sent as keys from the same "iPad Pen Scroll" device;
 `--no-taps` turns them off. Because the key code of Z is Y on a Slovenian
 layout, the daemon pins the layout of that device to US with

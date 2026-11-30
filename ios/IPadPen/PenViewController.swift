@@ -103,9 +103,14 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
         // moving), so a scroll or pinch never ends as a tap and scrolling is not
         // delayed. The two-finger tap also waits for the three-finger tap, so it
         // fires a short moment after the lift.
+        // One finger = left click (for the toolbar buttons); it waits for the
+        // two- and three-finger taps to fail as well.
         let tap3 = makeTap(fingers: 3)
         let tap2 = makeTap(fingers: 2)
-        for tap in [tap2, tap3] {
+        let tap1 = makeTap(fingers: 1)
+        tap1.require(toFail: tap2)
+        tap1.require(toFail: tap3)
+        for tap in [tap1, tap2, tap3] {
             tap.require(toFail: pan)
             tap.require(toFail: pinch)
         }
@@ -425,7 +430,16 @@ final class PenViewController: UIViewController, UIPencilInteractionDelegate, UI
 
     @objc private func handleTap(_ tap: UITapGestureRecognizer) {
         guard tap.state == .ended else { return }
-        server.send(Wire.tap(fingers: UInt8(tap.numberOfTouchesRequired)))
+        // Position as in a sample: fraction of the picture rect (the whole view
+        // without video). A click outside the picture is dropped.
+        let rect = videoRect()
+        guard rect.width > 0, rect.height > 0 else { return }
+        let p = tap.location(in: view)
+        let x = Double((p.x - rect.minX) / rect.width)
+        let y = Double((p.y - rect.minY) / rect.height)
+        let fingers = tap.numberOfTouchesRequired
+        if fingers == 1 && !(x >= 0 && x <= 1 && y >= 0 && y <= 1) { return }
+        server.send(Wire.tap(fingers: UInt8(fingers), x: min(max(x, 0), 1), y: min(max(y, 0), 1)))
     }
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {

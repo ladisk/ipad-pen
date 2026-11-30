@@ -142,6 +142,17 @@ class WheelMapper:
                 except Exception as exc:  # noqa: BLE001 - device may be gone already
                     log.warning("could not release key %d: %s", key, exc)
 
+    def click_press(self) -> None:
+        """Press the left mouse button."""
+        self.sink.emit([(e.EV_KEY, e.BTN_LEFT, 1)])
+
+    def click_release(self) -> None:
+        """Release the left mouse button (never raises)."""
+        try:
+            self.sink.emit([(e.EV_KEY, e.BTN_LEFT, 0)])
+        except Exception as exc:  # noqa: BLE001 - device may be gone already
+            log.warning("could not release the left button: %s", exc)
+
     def _press(self) -> None:
         if not self.ctrl_down:
             self.ctrl_down = True  # first: if the write fails, release still tries

@@ -142,6 +142,30 @@ class Mapper:
         ])
         self.in_prox = False
 
+    def hover(self, x: float, y: float) -> bool:
+        """Move the cursor to ``x, y`` (view fractions) without a contact.
+
+        Brings the pen into proximity with pressure 0 and never sets
+        ``BTN_TOUCH``. Call ``unhover`` afterwards.
+
+        Returns
+        -------
+        bool
+            True if the pen was out of proximity before (``unhover`` must take it out).
+        """
+        px, py = self._scale(x, y)
+        enter = not self.in_prox
+        ev = [(e.EV_ABS, e.ABS_X, px), (e.EV_ABS, e.ABS_Y, py), (e.EV_ABS, e.ABS_PRESSURE, 0)]
+        if enter:
+            ev.append((e.EV_KEY, e.BTN_TOOL_PEN, 1))
+        self.sink.emit(ev)
+        return enter
+
+    def unhover(self, entered: bool) -> None:
+        """Take the pen out of proximity again if ``hover`` brought it in."""
+        if entered:
+            self.sink.emit([(e.EV_KEY, e.BTN_TOOL_PEN, 0)])
+
     def _button(self) -> None:
         # libinput ignores buttons while the tool is out of proximity, so
         # bring the pen in at its last position for the click.

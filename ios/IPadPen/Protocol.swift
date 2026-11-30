@@ -79,11 +79,14 @@ enum Wire {
         return d
     }
 
-    // Tap of 2 or 3 fingers (version 4): undo and redo.
-    static func tap(fingers: UInt8) -> Data {
+    // Tap of 1 (click), 2 (undo) or 3 (redo) fingers (version 4), with its
+    // position as a fraction of the picture, like a sample.
+    static func tap(fingers: UInt8, x: Double, y: Double) -> Data {
         var d = Data()
         d.append(typeTap)
         d.append(fingers)
+        d.appendLE(Float(x))
+        d.appendLE(Float(y))
         return d
     }
 

@@ -593,15 +593,16 @@ def test_ctrl_released_on_disconnect():
 # --- finger taps (protocol version 4) -------------------------------------------
 
 def test_tap_frame():
-    assert TAP.size == 2 and encode(Tap(3)) == bytes([7, 3]) and decode(bytes([7, 2])) == Tap(2)
+    assert TAP.size == 10 and encode(Tap(3)) == bytes([7, 3]) + struct.pack("<ff", 0, 0)
+    assert decode(encode(Tap(1, 0.25, 0.75))) == Tap(1, 0.25, 0.75)
     assert decode(encode(Hello(4, 1366.0, 1024.0, 2732, 2048, 2.0))).version == 4
 
     async def read_all():
-        r = _reader(encode(Hello(4, 1.0, 1.0, 2, 2, 2.0)) + encode(Tap(2)) + encode(Tap(3)))
+        r = _reader(encode(Hello(4, 1.0, 1.0, 2, 2, 2.0)) + encode(Tap(2)) + encode(Tap(3, 0.5, 0.5)))
         return [await read_frame(r) for _ in range(4)]
 
     got = asyncio.run(read_all())
-    assert got[1:] == [Tap(2), Tap(3), None]
+    assert got[1:] == [Tap(2), Tap(3, 0.5, 0.5), None]
 
 
 def test_tap_key_sequences():
@@ -657,6 +658,75 @@ def test_device_layout_pinned_and_reapplied():
     assert hypr.calls == [lua, lua]
     with pytest.raises(ValueError):
         hypr.set_device_layout('x" })', "us")
+
+
+def test_click_sequence():
+    from ipad_pen.daemon import click_at
+
+    log_ = []
+
+    class Rec(FakeSink):
+        def __init__(self, tag):
+            super().__init__()
+            self.tag = tag
+
+        def emit(self, events):
+            super().emit(events)
+            log_.append((self.tag, list(events)))
+
+    pen, mouse = Rec("pen"), Rec("mouse")
+    mapper = Mapper(pen)
+    wheel = WheelMapper(mouse)
+    asyncio.run(click_at(mapper, wheel, Tap(1, 0.5, 0.25), delay=0))
+    assert [t for t, _ in log_] == ["pen", "mouse", "mouse", "pen"]
+    assert log_[0][1] == [(e.EV_ABS, e.ABS_X, round(0.5 * XY_MAX)), (e.EV_ABS, e.ABS_Y, round(0.25 * XY_MAX)),
+                          (e.EV_ABS, e.ABS_PRESSURE, 0), (e.EV_KEY, e.BTN_TOOL_PEN, 1)]
+    assert log_[1][1] == [(e.EV_KEY, e.BTN_LEFT, 1)] and log_[2][1] == [(e.EV_KEY, e.BTN_LEFT, 0)]
+    assert log_[3][1] == [(e.EV_KEY, e.BTN_TOOL_PEN, 0)]
+    assert (e.EV_KEY, e.BTN_TOUCH, 1) not in pen.events()
+    assert not mapper.in_prox
+
+
+def test_click_releases_on_cancel_and_skips_during_pinch():
+    from ipad_pen.daemon import click_at
+
+    pen, mouse = FakeSink(), FakeSink()
+
+    async def scenario():
+        task = asyncio.create_task(click_at(Mapper(pen), WheelMapper(mouse), Tap(1, 0.5, 0.5), delay=10))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert (e.EV_KEY, e.BTN_TOOL_PEN, 0) in pen.events() and mouse.events() == []
+    w = WheelMapper(mouse)
+    w.handle(Gesture(GESTURE_ZOOM, GESTURE_BEGIN))
+    pen2 = FakeSink()
+    asyncio.run(click_at(Mapper(pen2), w, Tap(1, 0.5, 0.5), delay=0))
+    assert pen2.events() == []
+
+
+@pytest.mark.parametrize(("extra", "expect"), [([], True), (["--no-taps"], False)])
+def test_click_end_to_end_and_no_taps(extra, expect):
+    pen, mouse = FakeSink(), FakeSink()
+
+    async def scenario():
+        async def ipad(reader, writer):
+            writer.write(encode(Hello(4, 1366.0, 1024.0)) + encode(Tap(1, 0.5, 0.5)))
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(ipad, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        args = build_parser().parse_args(["--tcp", f"127.0.0.1:{port}", "--once", "--no-display", *extra])
+        async with server:
+            await asyncio.wait_for(run(args, sink=pen, hypr=RecordingHyprland(), wheel_sink=mouse), 5)
+
+    asyncio.run(scenario())
+    assert ((e.EV_KEY, e.BTN_LEFT, 1) in mouse.events()) is expect
+    assert (e.EV_KEY, e.BTN_TOUCH, 1) not in pen.events()
 
 
 # --- Hyprland config reload ---------------------------------------------------

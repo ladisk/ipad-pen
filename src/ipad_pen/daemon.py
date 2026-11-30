@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -363,6 +364,40 @@ class Display:
         log.info("display stopped, tablet mapped to the focused monitor again")
 
 
+CLICK_DELAY = 0.015  # s between moving the cursor, the click and leaving proximity
+
+
+async def click_at(mapper: Mapper, wheel, tap: Tap, delay: float = CLICK_DELAY) -> None:
+    """Left click at the tap position: hover the tablet pen there, click on the wheel device.
+
+    The pen only hovers (pressure 0, no ``BTN_TOUCH``), so nothing is drawn.
+    Skipped while a pinch holds Ctrl.
+
+    Parameters
+    ----------
+    mapper : Mapper
+        Moves the cursor and scales the position like a pen sample.
+    wheel : WheelMapper
+        Its sink gets ``BTN_LEFT``.
+    tap : Tap
+        One-finger tap with its position.
+    delay : float, optional
+        Seconds between the steps.
+    """
+    if wheel.ctrl_down or not (math.isfinite(tap.x) and math.isfinite(tap.y)):
+        return
+    entered = mapper.hover(tap.x, tap.y)
+    try:
+        await asyncio.sleep(delay)
+        wheel.click_press()
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            wheel.click_release()
+    finally:
+        mapper.unhover(entered)
+
+
 async def _run_display(display: Display, hello: Hello, mapper: Mapper) -> None:
     try:
         await display.run(hello, mapper)
@@ -397,7 +432,10 @@ async def run_session(reader, mapper: Mapper, display: Display | None = None, wh
                          frame.width_px, frame.height_px, frame.version)
                 if display is not None and display_task is None and frame.has_display:
                     display_task = asyncio.create_task(_run_display(display, frame, mapper))
-            if isinstance(frame, (Gesture, Scroll, Zoom, Tap)):
+            if isinstance(frame, Tap) and frame.fingers == 1:
+                if wheel is not None and wheel.taps:
+                    await click_at(mapper, wheel, frame)
+            elif isinstance(frame, (Gesture, Scroll, Zoom, Tap)):
                 if wheel is not None:
                     wheel.handle(frame)
             else:
