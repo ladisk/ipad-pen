@@ -3,7 +3,10 @@
 import asyncio
 import contextlib
 import logging
+import os
+from pathlib import Path
 
+from ipad_pen.hyprland import NAME_RE
 from ipad_pen.ink import InkTracker, default_path, watch_ink
 from ipad_pen.protocol import (
     Gesture,
@@ -21,6 +24,34 @@ from ipad_pen.tablet import Mapper
 from ipad_pen.video import fit_size, stream_encoder
 
 log = logging.getLogger("ipad_pen")
+
+
+def state_path() -> Path:
+    """File that remembers the lecture output: ``$XDG_STATE_HOME/ipad-pen/output``."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "ipad-pen" / "output"
+
+
+def load_saved_output(path: Path | None) -> str | None:
+    """Output name saved by an earlier run; None if there is none or it is unreadable."""
+    if path is None:
+        return None
+    try:
+        name = path.read_text().strip()
+    except OSError:
+        return None
+    return name if NAME_RE.match(name) else None
+
+
+def save_output(path: Path | None, name: str) -> None:
+    """Remember ``name`` as the lecture output; a write error is logged, not raised."""
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name + "\n")
+    except OSError as exc:
+        log.warning("cannot save the output choice to %s: %s", path, exc)
 
 
 class NoDevice(Exception):
@@ -105,11 +136,15 @@ class Display:
         Tell the iPad to draw the current stroke itself until the video shows it.
     ink_file : Path, optional
         Saber's ink style file; default ``$XDG_RUNTIME_DIR/saber-ink.json``.
+    state_file : Path, optional
+        Where ``--output auto`` remembers its choice; default
+        ``$XDG_STATE_HOME/ipad-pen/output``.
     """
 
     def __init__(self, hypr, connect_video, encoder_argv, mode: str = "lecture", output: str = "auto",
                  max_width: int = 1920, desk_name: str = "IPAD", desk_size: tuple[int, int] = (1366, 1024),
-                 desk_scale: float = 1.0, local_ink: bool = True, fallback_argv=None, ink_file=None):
+                 desk_scale: float = 1.0, local_ink: bool = True, fallback_argv=None, ink_file=None,
+                 state_file=None):
         if mode not in ("lecture", "desk"):
             raise ValueError(f"unknown mode {mode!r}")
         self.hypr = hypr
@@ -124,6 +159,10 @@ class Display:
         self.desk_scale = desk_scale
         self.local_ink = local_ink
         self.ink_file = ink_file
+        self.state_file = state_file if state_file is not None else state_path()
+        self._current: str | None = None  # output shown right now (a display session is active)
+        self._switch_target: str | None = None
+        self._switch_event: asyncio.Event | None = None
 
     def _prepare(self) -> tuple[str, tuple[int, int], tuple[int, int] | None]:
         """Pick or create the output. Returns (name, picture size, encoder scale size or None)."""
@@ -134,13 +173,54 @@ class Display:
                      self.desk_scale, pos)
             return self.desk_name, (w, h), None
         name = self.output
+        why = ""
         if name == "auto":
-            name = self.hypr.focused_output()
+            saved = load_saved_output(self.state_file)
+            if saved is not None and self._exists(saved):
+                name, why = saved, " [saved]"
+            else:
+                name, why = self.hypr.focused_output(), " [focused output]"
+                save_output(self.state_file, name)
         native = self.hypr.output_size(name)
         size = fit_size(*native, self.max_width)
         log.info("lecture mode: mirroring %s (%dx%d, sent as %dx%d)%s", name, *native, *size,
-                 " [focused output]" if self.output == "auto" else "")
+                 why)
         return name, size, (size if size != native else None)
+
+    def _exists(self, name: str) -> bool:
+        try:
+            return any(m["name"] == name and not m.get("disabled") for m in self.hypr.monitors())
+        except Exception as exc:  # noqa: BLE001 - treat as missing
+            log.warning("cannot list outputs: %s", exc)
+            return False
+
+    async def switch_to_focused(self) -> None:
+        """Switch lecture mode to the focused output (SIGUSR1): save it, restart a running capture.
+
+        Does nothing in desk mode, with an explicit ``--output``, or when the
+        focused output is already the one shown. Never raises.
+        """
+        if self.mode != "lecture":
+            log.info("switch request ignored: desk mode")
+            return
+        if self.output != "auto":
+            log.info("switch request ignored: --output %s is fixed", self.output)
+            return
+        try:
+            name = await asyncio.to_thread(self.hypr.focused_output)
+        except Exception as exc:  # noqa: BLE001 - keep running
+            log.warning("switch request: cannot find the focused output: %s", exc)
+            return
+        if name == (self._current or load_saved_output(self.state_file)):
+            log.info("switch request: %s is already the lecture output", name)
+            return
+        save_output(self.state_file, name)
+        if self._current is None or self._switch_event is None:
+            log.info("switch request: lecture output is now %s (saved; no iPad connected)", name)
+            return
+        log.info("switch request: moving the iPad display to %s", name)
+        self._switch_target = name
+        self._switch_event.set()
 
     async def run(self, hello: Hello, mapper: Mapper) -> None:
         """Show the output on the iPad until the video connection or the encoder ends.
@@ -161,9 +241,14 @@ class Display:
         aspect = mapper.aspect
         watcher = None
         ink_task = None
+        stream = None
+        closed = None
+        switch_wait = None
         try:
             name, size, scale_to = self._prepare()
             self.hypr.set_tablet_output(name)
+            self._current = name
+            self._switch_event = asyncio.Event()
             watcher = asyncio.create_task(self._keep_mapping(name))
             mapper.aspect = None
             writer.write(encode_video_config(self.local_ink))
@@ -180,24 +265,53 @@ class Display:
                 while await reader.read(4096):
                     pass
 
-            fallback = self.fallback_argv(name, scale_to) if self.fallback_argv else None
-            stream = asyncio.create_task(
-                stream_encoder(self.encoder_argv(name, scale_to), send, fallback_argv=fallback))
+            def start_stream(name, scale_to):
+                fallback = self.fallback_argv(name, scale_to) if self.fallback_argv else None
+                return asyncio.create_task(
+                    stream_encoder(self.encoder_argv(name, scale_to), send, fallback_argv=fallback))
+
+            stream = start_stream(name, scale_to)
             closed = asyncio.create_task(ipad_closed())
-            try:
-                done, _ = await asyncio.wait({stream, closed}, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    task.result()  # raise encoder errors
-                log.info("video connection closed")
-            finally:
-                for task in (stream, closed):
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await task
+            while True:
+                switch_wait = asyncio.create_task(self._switch_event.wait())
+                done, _ = await asyncio.wait({stream, closed, switch_wait}, return_when=asyncio.FIRST_COMPLETED)
+                switch_wait.cancel()
+                if stream in done or closed in done:
+                    for task in done - {switch_wait}:
+                        task.result()  # raise encoder errors
+                    log.info("video connection closed")
+                    break
+                self._switch_event.clear()
+                target = self._switch_target
+                try:
+                    native = self.hypr.output_size(target)
+                    new_size = fit_size(*native, self.max_width)
+                    self.hypr.set_tablet_output(target)
+                except Exception as exc:  # noqa: BLE001 - keep showing the old output
+                    log.warning("cannot switch to %s: %s", target, exc)
+                    continue
+                for task in (stream, watcher, ink_task):
+                    if task is not None:
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await task
+                name, size = target, new_size
+                scale_to = size if size != native else None
+                self._current = name
+                log.info("lecture mode: now mirroring %s (%dx%d, sent as %dx%d) [switch request]", name,
+                         *native, *size)
+                watcher = asyncio.create_task(self._keep_mapping(name))
+                writer.write(encode_video_size(*size))
+                if self.local_ink:
+                    writer.write(encode_video_ink(0, (0, 0, 0, 0), 0.0))
+                ink_task = self._start_ink(writer, name, size)
+                stream = start_stream(name, scale_to)
         finally:
             mapper.aspect = aspect
             writer.close()
-            for task in (watcher, ink_task):
+            self._current = None
+            self._switch_event = None
+            for task in (stream, closed, switch_wait, watcher, ink_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):

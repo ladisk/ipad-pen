@@ -5,6 +5,7 @@ import os
 import shutil
 import struct
 import subprocess
+from pathlib import Path
 
 import pytest
 from evdev import ecodes as e
@@ -714,3 +715,127 @@ def test_ink_tracker(tmp_path):
 
 async def _read_one(data: bytes):
     return await read_video_frame(_reader(data))
+
+
+@pytest.fixture(autouse=True)
+def _state_home(tmp_path, monkeypatch):
+    """Keep the saved lecture output out of the real home."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
+def test_state_file_roundtrip(tmp_path, monkeypatch):
+    from ipad_pen.daemon import load_saved_output, save_output, state_path
+
+    assert state_path() == tmp_path / "state" / "ipad-pen" / "output"
+    monkeypatch.delenv("XDG_STATE_HOME")
+    assert state_path() == Path.home() / ".local" / "state" / "ipad-pen" / "output"
+    path = tmp_path / "s" / "output"
+    assert load_saved_output(path) is None
+    save_output(path, "HDMI-A-1")
+    assert load_saved_output(path) == "HDMI-A-1"
+    path.write_text('bad name"\n')
+    assert load_saved_output(path) is None
+    (tmp_path / "blocked").write_text("")
+    save_output(tmp_path / "blocked" / "output", "A")  # logged, no exception
+
+
+def make_test_display(hypr, tmp_path, **kw):
+    from ipad_pen.daemon import Display
+
+    return Display(hypr, None, lambda n, s: ["true"], state_file=tmp_path / "output", **kw)
+
+
+def test_prepare_sticky_output(tmp_path, caplog):
+    hypr = RecordingHyprland()
+    display = make_test_display(hypr, tmp_path)
+    caplog.set_level("INFO", logger="ipad_pen")
+    assert display._prepare()[0] == "DP-1"  # nothing saved: focused output, then saved
+    assert "[focused output]" in caplog.text
+    assert (tmp_path / "output").read_text().strip() == "DP-1"
+    (tmp_path / "output").write_text("HDMI-A-1\n")
+    caplog.clear()
+    assert display._prepare()[0] == "HDMI-A-1"  # saved wins over the focus
+    assert "[saved]" in caplog.text
+    hypr.outputs[1]["disabled"] = True  # saved output gone: back to the focused one
+    assert display._prepare()[0] == "DP-1"
+    assert (tmp_path / "output").read_text().strip() == "DP-1"
+
+
+def test_prepare_explicit_output_not_saved(tmp_path):
+    display = make_test_display(RecordingHyprland(), tmp_path, output="HDMI-A-1")
+    assert display._prepare()[0] == "HDMI-A-1"
+    assert not (tmp_path / "output").exists()
+
+
+def test_switch_without_ipad_saves(tmp_path):
+    hypr = RecordingHyprland()
+    display = make_test_display(hypr, tmp_path)
+    asyncio.run(display.switch_to_focused())
+    assert (tmp_path / "output").read_text().strip() == "DP-1"
+    hypr.outputs[0]["focused"] = False
+    hypr.outputs[1]["focused"] = True
+    asyncio.run(display.switch_to_focused())
+    assert (tmp_path / "output").read_text().strip() == "HDMI-A-1"
+
+
+def test_switch_ignored_in_desk_mode_explicit_output_and_hyprctl_failure(tmp_path):
+    hypr = RecordingHyprland()
+    asyncio.run(make_test_display(hypr, tmp_path, mode="desk").switch_to_focused())
+    asyncio.run(make_test_display(hypr, tmp_path, output="HDMI-A-1").switch_to_focused())
+    assert not (tmp_path / "output").exists()
+
+    def boom(*a):
+        raise OSError("no hyprctl")
+
+    hypr.focused_output = boom
+    asyncio.run(make_test_display(hypr, tmp_path).switch_to_focused())  # no exception
+    assert not (tmp_path / "output").exists()
+
+
+def test_switch_restarts_capture(tmp_path):
+    hypr = RecordingHyprland()
+    display = make_test_display(hypr, tmp_path, local_ink=False)
+    encoders = []
+    display.encoder_argv = lambda n, s: encoders.append((n, s)) or ["sleep", "30"]
+    msgs = []
+
+    async def scenario():
+        async def video(reader, writer):
+            while (msg := await read_video_frame(reader)) is not None:
+                msgs.append(msg)
+
+        async def connect_video():
+            return await asyncio.open_connection("127.0.0.1", port)
+
+        server = await asyncio.start_server(video, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        display.connect_video = connect_video
+        async with server:
+            task = asyncio.create_task(display.run(HELLO2, Mapper(FakeSink(), "16:9")))
+            for _ in range(100):
+                if display._current:
+                    break
+                await asyncio.sleep(0.05)
+            assert display._current == "DP-1"
+            await display.switch_to_focused()  # same output: ignored
+            assert len(encoders) == 1
+            hypr.outputs[0]["focused"] = False
+            hypr.outputs[1]["focused"] = True
+            await display.switch_to_focused()
+            for _ in range(100):
+                if display._current == "HDMI-A-1" and len(encoders) == 2:
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+    assert encoders == [("DP-1", (1920, 1080)), ("HDMI-A-1", None)]
+    assert (tmp_path / "output").read_text().strip() == "HDMI-A-1"
+    sizes = [p for k, p in msgs if k == KIND_SIZE]
+    assert sizes == [VIDEO_SIZE.pack(1920, 1080)] * 2
+    tablet = [c[1] for c in hypr.calls if c[0] == "eval" and "tablet" in c[1]]
+    assert 'output = "DP-1"' in tablet[0] and 'output = "HDMI-A-1"' in tablet[1]
+    assert subprocess.run(["pgrep", "-P", str(os.getpid())], check=False, capture_output=True).returncode == 1

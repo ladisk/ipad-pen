@@ -24,9 +24,13 @@ When the iPad connects, the daemon:
 
 1. picks the output to show:
    - lecture mode: `--output NAME`, or with `--output auto` (default) the
-     output that has the focus at that moment (the log says which). Focus the
-     projector (move the mouse to it) before you plug in the iPad or open the
-     app. It is chosen again at every reconnect;
+     output the daemon remembers: the first time it takes the focused output
+     and saves its name in `$XDG_STATE_HOME/ipad-pen/output` (default
+     `~/.local/state/ipad-pen/output`). Later connects and restarts use the
+     saved output while it exists, else the focused one (the log says
+     `[saved]` or `[focused output]`). An explicit `--output NAME` is not
+     saved. To change the saved output, focus the other one and send the
+     daemon SIGUSR1 (see below);
    - desk mode: it creates a Hyprland headless output (a monitor without a
      screen) named `IPAD`, 1366x1024 at 60 Hz, scale 1, right of the
      rightmost monitor (`--desk-size 2732x2048` is sharper, scale 2);
@@ -131,6 +135,18 @@ itself when the cable or the app goes away.
 Lecture mode: connect the projector (mirrored or extended), put the focus on
 it, then connect the iPad. Draw in the presentation app or a whiteboard app
 (Saber, Xournal++) on the projector output.
+
+Switch the lecture output while the daemon runs: focus the output you want
+(move the mouse to it), then run
+
+```
+systemctl --user kill --kill-whom=main -s USR1 ipad-pen
+```
+
+The daemon saves that output, restarts the capture on it, sends the iPad the
+new picture size and maps the tablet to it. Without an iPad it only saves.
+`--kill-whom=main` keeps the signal away from gpu-screen-recorder, which uses
+SIGUSR1 itself. Ignored with an explicit `--output NAME` and in desk mode.
 
 Desk mode: put things on `IPAD` like on any other monitor:
 

@@ -164,6 +164,18 @@ async def run(args: argparse.Namespace, sink=None, hypr=None, encoder_argv=None,
     loop = asyncio.get_running_loop()
     main_task = asyncio.current_task()
     loop.add_signal_handler(signal.SIGTERM, main_task.cancel)
+    display = None
+    switch_tasks: set = set()
+
+    def on_usr1() -> None:
+        if display is None:
+            log.info("switch request ignored: no display")
+            return
+        task = asyncio.create_task(display.switch_to_focused())
+        switch_tasks.add(task)
+        task.add_done_callback(switch_tasks.discard)
+
+    loop.add_signal_handler(signal.SIGUSR1, on_usr1)
     own_sink = sink is None
     own_wheel = False
     if own_sink:
@@ -193,6 +205,7 @@ async def run(args: argparse.Namespace, sink=None, hypr=None, encoder_argv=None,
         await serve(connect, Mapper(sink, args.aspect, pressure=args.pressure), once=args.once, display=display, wheel=wheel)
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
+        loop.remove_signal_handler(signal.SIGUSR1)
         if wheel is not None:
             wheel.release()
         if own_wheel:
